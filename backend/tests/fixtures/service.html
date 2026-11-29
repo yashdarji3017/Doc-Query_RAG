@@ -1,0 +1,38 @@
+<!doctype html>
+<html>
+<head><title>Service | Kubernetes</title></head>
+<body>
+  <nav>Top Nav Should Be Removed</nav>
+  <main class="docs-main-content">
+    <div class="td-content">
+      <h1>Service</h1>
+      <header class="article-meta">Reading time: 5 mins</header>
+      <div class="td-breadcrumbs">Docs > Concepts > Service</div>
+      <h2 id="defining-a-service">Defining a Service</h2>
+      <p>A Service maps an incoming port to a <code>targetPort</code>.</p>
+      <div class="highlight code-sample">
+        <div class="copy-code-icon">
+          <a download="simple.yaml"><code>simple.yaml</code></a>
+          <button>Copy</button>
+        </div>
+        <div class="highlight">
+          <pre tabindex="0" class="chroma"><code class="language-yaml"><span class="nt">apiVersion</span><span class="p">:</span><span class="w"> </span><span class="l">v1</span>
+<span class="nt">kind</span><span class="p">:</span><span class="w"> </span><span class="l">Service</span>
+<span class="nt">metadata</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l">my-service</span>
+
+<span class="nt">spec</span><span class="p">:</span>
+<span class="w">  </span><span class="c"># comment with &amp; and &lt;angle&gt;</span>
+<span class="w">  </span><span class="nt">ports</span><span class="p">:</span>
+<span class="w">    </span><span class="p">-</span><span class="w"> </span><span class="nt">protocol</span><span class="p">:</span><span class="w"> </span><span class="l">TCP</span>
+<span class="w">      </span><span class="nt">port</span><span class="p">:</span><span class="w"> </span><span class="l">80</span>
+<span class="w">      </span><span class="nt">targetPort</span><span class="p">:</span><span class="w"> </span><span class="l">9376</span>
+</code></pre>
+        </div>
+      </div>
+      <div id="pre-footer">Feedback widget should be removed</div>
+    </div>
+  </main>
+  <footer>Footer Should Be Removed</footer>
+</body>
+</html>

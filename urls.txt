@@ -1,0 +1,13 @@
+https://v1-33.docs.kubernetes.io/docs/concepts/workloads/
+https://v1-33.docs.kubernetes.io/docs/concepts/workloads/pods/
+https://v1-33.docs.kubernetes.io/docs/concepts/workloads/controllers/
+https://v1-33.docs.kubernetes.io/docs/concepts/workloads/controllers/deployment/
+https://v1-33.docs.kubernetes.io/docs/concepts/services-networking/
+https://v1-33.docs.kubernetes.io/docs/concepts/services-networking/service
+https://v1-33.docs.kubernetes.io/docs/concepts/services-networking/service/#defining-a-service
+https://v1-33.docs.kubernetes.io/docs/concepts/configuration/liveness-readiness-startup-probes/
+https://v1-33.docs.kubernetes.io/docs/concepts/configuration/configmap/
+https://v1-33.docs.kubernetes.io/docs/concepts/configuration/secret/
+https://v1-33.docs.kubernetes.io/docs/tasks/configmap-secret/
+https://v1-33.docs.kubernetes.io/docs/tasks/configure-pod-container/configure-liveness-readiness-probes/
+https://v1-33.docs.kubernetes.io/docs/concepts/workloads/pods/does-not-exist/

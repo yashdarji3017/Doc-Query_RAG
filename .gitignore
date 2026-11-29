@@ -1,0 +1,28 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Secrets and local environment
+.env
+
+# Local caches, scraped artifacts, model weights, and vector database
+data/raw/
+data/processed/
+data/chroma/
+data/chroma_*/
+data/eval_reports/
+.fastembed_cache/
+.pytest_cache/
+.ruff_cache/
+.env.*
+!.env.example
+
+
+/data
