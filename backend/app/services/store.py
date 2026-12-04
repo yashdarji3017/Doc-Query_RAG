@@ -5,13 +5,12 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-import sqlite3
 import uuid
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-import numpy as np
+import chromadb
 
 from backend.app.constants.artifacts import INDEX_MANIFEST_FILE
 from backend.app.core.config import Settings
@@ -60,321 +59,24 @@ class IndexConfigMismatchError(RuntimeError):
     """Raised when embedding or chunking configuration changed without --rebuild."""
 
 
-class SqliteChromaCollection:
-    """Chroma-compatible collection backed by SQLite chroma.sqlite3."""
-
-    def __init__(self, db_path: Path, name: str, embedding_function: Any = None) -> None:
-        """Initialize a persistent SQLite collection handle with database path and name.
-
-        Stores references to the underlying SQLite database file, collection identifier,
-        and an optional embedding function for automatic document vectorization.
-        """
-        try:
-            self.db_path = db_path
-            self.name = name
-            self.embedding_function = embedding_function
-        except Exception as exc:
-            raise RuntimeError(f"Failed to initialize SqliteChromaCollection: {exc}") from exc
-
-    def _conn(self) -> sqlite3.Connection:
-        """Establish and return an active connection to the SQLite database.
-
-        Opens a local connection using the collection database path for executing
-        record queries and transactions.
-        """
-        try:
-            return sqlite3.connect(self.db_path)
-        except Exception as exc:
-            raise RuntimeError(f"Database connection error: {exc}") from exc
-
-    def add(
-        self,
-        ids: list[str],
-        embeddings: list[list[float]] | None = None,
-        documents: list[str] | None = None,
-        metadatas: list[dict[str, Any]] | None = None,
-        **kwargs: Any,
-    ) -> None:
-        """Add records following Chroma collection.add(ids, documents, metadatas, embeddings).
-
-        Inserts or replaces document records and vector embeddings in the local SQLite
-        database, utilizing the registered embedding function if vectors are omitted.
-        """
-        try:
-            if embeddings is None:
-                if documents is None:
-                    raise ValueError("Either documents or embeddings must be provided.")
-                if self.embedding_function is not None:
-                    embeddings = self.embedding_function(documents)
-                else:
-                    raise ValueError("No embedding_function configured to embed documents.")
-
-            if documents is None:
-                documents = ["" for _ in ids]
-            if metadatas is None:
-                metadatas = [{} for _ in ids]
-
-            with self._conn() as conn:
-                cur = conn.cursor()
-                for key, vector, document, metadata in zip(
-                    ids, embeddings, documents, metadatas, strict=True
-                ):
-                    vec_blob = np.array(vector, dtype=np.float32).tobytes()
-                    cur.execute(
-                        "INSERT OR REPLACE INTO collection_records "
-                        "(id, collection_name, embedding, document, metadata) "
-                        "VALUES (?, ?, ?, ?, ?)",
-                        (key, self.name, vec_blob, document, json.dumps(metadata)),
-                    )
-                conn.commit()
-        except Exception as exc:
-            raise exc
-
-    def upsert(
-        self,
-        ids: list[str],
-        embeddings: list[list[float]] | None = None,
-        documents: list[str] | None = None,
-        metadatas: list[dict[str, Any]] | None = None,
-        **kwargs: Any,
-    ) -> None:
-        """Insert or update records in the collection following Chroma API standards.
-
-        Delegates directly to add with replacement semantics to ensure records are
-        safely stored or updated in the underlying table.
-        """
-        try:
-            self.add(
-                ids=ids,
-                embeddings=embeddings,
-                documents=documents,
-                metadatas=metadatas,
-                **kwargs,
-            )
-        except Exception as exc:
-            raise exc
-
-    def count(self) -> int:
-        """Return the total number of records currently stored in this collection.
-
-        Executes a count query against the collection records table filtered by the
-        current collection identifier.
-        """
-        try:
-            with self._conn() as conn:
-                cur = conn.cursor()
-                cur.execute(
-                    "SELECT count(*) FROM collection_records WHERE collection_name = ?",
-                    (self.name,),
-                )
-                row = cur.fetchone()
-                return row[0] if row else 0
-        except Exception as exc:
-            raise RuntimeError(f"Error counting collection records: {exc}") from exc
-
-    def get(
-        self, where: dict[str, Any] | None = None, include: list[str] | None = None
-    ) -> dict[str, Any]:
-        """Fetch stored document records, embeddings, and metadata matching filter criteria.
-
-        Reads matching rows from the database and deserializes vector blobs into float
-        arrays alongside parsed metadata dictionaries.
-        """
-        try:
-            with self._conn() as conn:
-                cur = conn.cursor()
-                cur.execute(
-                    "SELECT id, embedding, document, metadata FROM collection_records "
-                    "WHERE collection_name = ?",
-                    (self.name,),
-                )
-                rows = cur.fetchall()
-                ids, embeddings, documents, metadatas = [], [], [], []
-                for row_id, emb_blob, doc, meta_json in rows:
-                    meta = json.loads(meta_json)
-                    if where and not all(meta.get(k) == v for k, v in where.items()):
-                        continue
-                    ids.append(row_id)
-                    embeddings.append(np.frombuffer(emb_blob, dtype=np.float32).tolist())
-                    documents.append(doc)
-                    metadatas.append(meta)
-                return {
-                    "ids": ids,
-                    "embeddings": embeddings,
-                    "documents": documents,
-                    "metadatas": metadatas,
-                }
-        except Exception as exc:
-            raise RuntimeError(f"Error fetching collection records: {exc}") from exc
-
-    def query(
-        self,
-        query_embeddings: list[list[float]] | None = None,
-        query_texts: list[str] | None = None,
-        n_results: int = 10,
-        where: dict[str, Any] | None = None,
-        include: list[str] | None = None,
-        **kwargs: Any,
-    ) -> dict[str, Any]:
-        """Query top-n results via cosine similarity, accepting either query_embeddings or query_texts.
-
-        Computes normalized dot-product similarity between the query vector and stored
-        embeddings, returning ranked IDs, metadata, documents, and distances.
-        """
-        try:
-            if query_embeddings is None:
-                if query_texts is None:
-                    raise ValueError("Either query_embeddings or query_texts must be provided.")
-                if self.embedding_function is not None:
-                    if hasattr(self.embedding_function, "embed_query"):
-                        query_embeddings = [
-                            self.embedding_function.embed_query(q) for q in query_texts
-                        ]
-                    else:
-                        query_embeddings = self.embedding_function(query_texts)
-                else:
-                    raise ValueError("No embedding_function configured to embed query_texts.")
-
-            records = self.get(where=where)
-            if not records["ids"]:
-                return {"ids": [[]], "metadatas": [[]], "documents": [[]], "distances": [[]]}
-            query = np.array(query_embeddings[0], dtype=np.float32)
-            q_norm = float(np.linalg.norm(query)) or 1.0
-            embs = np.array(records["embeddings"], dtype=np.float32)
-            emb_norms = np.linalg.norm(embs, axis=1)
-            emb_norms[emb_norms == 0] = 1.0
-            scores = np.dot(embs, query) / (emb_norms * q_norm)
-            ranked_indices = np.argsort(-scores)[:n_results]
-            return {
-                "ids": [[records["ids"][i] for i in ranked_indices]],
-                "metadatas": [[records["metadatas"][i] for i in ranked_indices]],
-                "documents": [[records["documents"][i] for i in ranked_indices]],
-                "distances": [[float(max(0.0, 1.0 - scores[i])) for i in ranked_indices]],
-            }
-        except Exception as exc:
-            raise exc
-
-
-class SqliteChromaClient:
-    """Persistent Chroma client storing collections and embeddings into chroma.sqlite3."""
-
-    def __init__(self, path: Path | str) -> None:
-        """Initialize the persistent SQLite client and create storage tables if absent.
-
-        Ensures parent directory structure exists and initializes collection registry
-        and record tables in the specified database path.
-        """
-        try:
-            self.path = Path(path)
-            self.path.mkdir(parents=True, exist_ok=True)
-            self.db_path = self.path / "chroma.sqlite3"
-            self._init_db()
-        except Exception as exc:
-            raise RuntimeError(f"Failed to initialize SqliteChromaClient: {exc}") from exc
-
-    def _init_db(self) -> None:
-        """Initialize the database schema for collections and vector records.
-
-        Creates the collections metadata table and the collection_records table with
-        composite primary keys for safe persistent storage.
-        """
-        try:
-            with sqlite3.connect(self.db_path) as conn:
-                cur = conn.cursor()
-                cur.execute(
-                    "CREATE TABLE IF NOT EXISTS collections (id TEXT PRIMARY KEY, name TEXT UNIQUE)"
-                )
-                cur.execute(
-                    "CREATE TABLE IF NOT EXISTS collection_records "
-                    "(id TEXT, collection_name TEXT, embedding BLOB, document TEXT, metadata TEXT, "
-                    "PRIMARY KEY (id, collection_name))"
-                )
-                conn.commit()
-        except Exception as exc:
-            raise RuntimeError(f"Database schema initialization failed: {exc}") from exc
-
-    def create_collection(
-        self,
-        name: str,
-        embedding_function: Any = None,
-        metadata: dict[str, Any] | None = None,
-        **kwargs: Any,
-    ) -> SqliteChromaCollection:
-        """Create a new collection record in the registry and return its handle.
-
-        Inserts the collection identifier into the database and returns a collection
-        wrapper configured with the optional embedding function.
-        """
-        try:
-            with sqlite3.connect(self.db_path) as conn:
-                cur = conn.cursor()
-                cur.execute(
-                    "INSERT OR REPLACE INTO collections (id, name) VALUES (?, ?)",
-                    (str(uuid.uuid4()), name),
-                )
-                conn.commit()
-            return SqliteChromaCollection(self.db_path, name, embedding_function=embedding_function)
-        except Exception as exc:
-            raise RuntimeError(f"Error creating collection '{name}': {exc}") from exc
-
-    def get_collection(
-        self,
-        name: str,
-        embedding_function: Any = None,
-        **kwargs: Any,
-    ) -> SqliteChromaCollection:
-        """Retrieve an existing collection handle by name or raise ValueError if not found.
-
-        Queries the collections registry to verify existence and returns a collection
-        instance bound to the requested collection name.
-        """
-        try:
-            with sqlite3.connect(self.db_path) as conn:
-                cur = conn.cursor()
-                cur.execute("SELECT name FROM collections WHERE name = ?", (name,))
-                if not cur.fetchone():
-                    raise ValueError(f"Collection {name} not found")
-            return SqliteChromaCollection(self.db_path, name, embedding_function=embedding_function)
-        except ValueError:
-            raise
-        except Exception as exc:
-            raise RuntimeError(f"Error getting collection '{name}': {exc}") from exc
-
-    def get_or_create_collection(
-        self,
-        name: str,
-        embedding_function: Any = None,
-        metadata: dict[str, Any] | None = None,
-        **kwargs: Any,
-    ) -> SqliteChromaCollection:
-        """Retrieve an existing collection or create a new one if it does not exist.
-
-        Implements idempotent collection access conforming to the standard ChromaDB
-        client interface.
-        """
-        try:
-            return self.get_collection(name, embedding_function=embedding_function)
-        except ValueError:
-            return self.create_collection(
-                name, embedding_function=embedding_function, metadata=metadata, **kwargs
-            )
-        except Exception as exc:
-            raise RuntimeError(f"Error in get_or_create_collection '{name}': {exc}") from exc
-
-    def delete_collection(self, name: str) -> None:
-        """Delete a collection and all associated vector records from the database.
-
-        Purges the collection from both the collection registry and the vector records
-        table to free storage.
-        """
-        try:
-            with sqlite3.connect(self.db_path) as conn:
-                cur = conn.cursor()
-                cur.execute("DELETE FROM collections WHERE name = ?", (name,))
-                cur.execute("DELETE FROM collection_records WHERE collection_name = ?", (name,))
-                conn.commit()
-        except Exception as exc:
-            raise RuntimeError(f"Error deleting collection '{name}': {exc}") from exc
+def _add_in_batches(
+    collection: Any,
+    ids: list[str],
+    embeddings: Any,
+    documents: list[str],
+    metadatas: list[dict[str, Any]],
+    batch_size: int = 500,
+) -> None:
+    """Add records to a Chroma collection in bounded batches."""
+    total = len(ids)
+    for start in range(0, total, batch_size):
+        end = start + batch_size
+        collection.add(
+            ids=ids[start:end],
+            embeddings=embeddings[start:end],
+            documents=documents[start:end],
+            metadatas=metadatas[start:end],
+        )
 
 
 class VectorStore:
@@ -407,27 +109,28 @@ class VectorStore:
         return self.settings.processed_dir / INDEX_MANIFEST_FILE
 
     def _get_client(self) -> Any:
-        """Resolve and return the appropriate ChromaDB or SQLite vector storage client.
+        """Resolve and return the ChromaDB vector storage client.
 
-        Checks environment configuration to determine whether to instantiate PersistentClient,
-        HttpClient, or the local SQLite Chroma client double.
+        Defaults to chromadb.PersistentClient backed by settings.chroma_dir, and supports
+        Chroma HttpClient or EphemeralClient via DOCS_RAG_CHROMA_CLIENT.
         """
         try:
             if self._client is None:
-                self.settings.chroma_dir.mkdir(parents=True, exist_ok=True)
-                chroma_mode = os.getenv("DOCS_RAG_CHROMA_CLIENT", "auto").lower()
-                if chroma_mode == "persistent":
-                    import chromadb
-
+                chroma_mode = os.getenv("DOCS_RAG_CHROMA_CLIENT", "persistent").strip().lower()
+                if chroma_mode in ("persistent", "auto", ""):
+                    self.settings.chroma_dir.mkdir(parents=True, exist_ok=True)
                     self._client = chromadb.PersistentClient(path=str(self.settings.chroma_dir))
                 elif chroma_mode == "http":
-                    import chromadb
-
                     host = os.getenv("CHROMA_HOST", "localhost")
                     port = int(os.getenv("CHROMA_PORT", "8000"))
                     self._client = chromadb.HttpClient(host=host, port=port)
+                elif chroma_mode == "ephemeral":
+                    self._client = chromadb.EphemeralClient()
                 else:
-                    self._client = SqliteChromaClient(path=self.settings.chroma_dir)
+                    raise ValueError(
+                        f"Unsupported DOCS_RAG_CHROMA_CLIENT mode: '{chroma_mode}'. "
+                        "Use 'persistent', 'http', or 'ephemeral'."
+                    )
             return self._client
         except Exception as exc:
             raise RuntimeError(f"Failed to initialize vector database client: {exc}") from exc
@@ -608,7 +311,8 @@ class VectorStore:
                         )
                         ids = existing.get("ids") or []
                         if ids:
-                            staged_coll.add(
+                            _add_in_batches(
+                                staged_coll,
                                 ids=ids,
                                 embeddings=existing["embeddings"],
                                 documents=existing["documents"],
@@ -638,7 +342,8 @@ class VectorStore:
                             f"Embedder returned {len(vectors)} vectors for {len(chunks)} chunks."
                         )
 
-                    staged_coll.add(
+                    _add_in_batches(
+                        staged_coll,
                         ids=[c.chunk_id for c in chunks],
                         embeddings=vectors,
                         documents=[c.embed_text for c in chunks],
